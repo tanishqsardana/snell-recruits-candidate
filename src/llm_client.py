@@ -135,7 +135,9 @@ class AnthropicBackend:
         message = self._client.messages.create(
             model=MODELS[tier],
             max_tokens=max_tokens,
-            temperature=temperature,
+            # SDK 1.x dropped the `temperature` argument. Haiku 4.5 still accepts
+            # it in the request body; Sonnet 5 rejects non-default values.
+            extra_body={"temperature": temperature} if tier == FAST else None,
             system=system or "You are a helpful assistant.",
             messages=[{"role": "user", "content": prompt}],
         )
