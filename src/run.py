@@ -19,11 +19,10 @@ import sys
 import time
 
 from .docs import load_docs
-from .llm_client import PRICE_PER_CALL, LLMClient
+from .llm_client import BUDGET_USD, PRICE_PER_CALL, LLMClient
 from .pipeline import run_batch
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-BUDGET_USD = 0.15
 WALL_CLOCK_TARGET_S = 600
 
 ACTIONS = (
@@ -118,6 +117,8 @@ def print_report(results: list[dict], client: LLMClient, elapsed: float, log_pat
     cost_rows.append(["spend", str(cost.total_calls), f"${cost.spend:.4f}  {verdict}"])
     if cost.failures:
         cost_rows.append(["failed calls (charged)", str(cost.failures), ""])
+    if cost.refused:
+        cost_rows.append(["refused by budget (not made)", str(cost.refused), ""])
 
     if _table("Actions", ["action", "threads"], action_rows) and _table(
         f"Cost - fictional flat per-call pricing, budget ${BUDGET_USD:.2f}",
@@ -150,6 +151,8 @@ def print_report(results: list[dict], client: LLMClient, elapsed: float, log_pat
           f"   (budget ${BUDGET_USD:.2f} - {verdict})")
     if cost.failures:
         print(f"{'failed calls':<{width}} {cost.failures:>5}   (charged anyway)")
+    if cost.refused:
+        print(f"{'refused by budget':<{width}} {cost.refused:>5}   (not made, not charged)")
 
     pace = "within target" if elapsed <= WALL_CLOCK_TARGET_S else "OVER TARGET"
     print(f"\nWall clock  {elapsed:.1f}s   (target {WALL_CLOCK_TARGET_S}s - {pace})")

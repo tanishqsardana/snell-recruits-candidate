@@ -1,8 +1,9 @@
 """Stage 2: intent and status of each prepared thread. No final action chosen here.
 
-One fast-tier call per thread. The reply must validate against ``Triage``;
-anything else is recorded as a failure, never repaired or guessed. A bad reply
-is not re-asked (``LLMClient`` still retries calls that error).
+Fast tier, ``BATCH_SIZE`` threads to a call (``batch.py``). Each thread's result
+must validate against ``Triage``; anything else is recorded as a failure, never
+repaired or guessed. An invalid result is not re-asked. A thread is asked again,
+alone, only if the shared reply could not be read or left it out.
 
 Validation is structural only: right shape, allowed labels, cited positions that
 exist, and citations present where a label needs them. It cannot tell whether a
@@ -12,8 +13,6 @@ cited comment says what the reply claims, or whether the label is right.
 from __future__ import annotations
 
 import json
-import re
-from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -21,12 +20,15 @@ from pydantic import (
     ConfigDict,
     StrictInt,
     StringConstraints,
-    ValidationError,
     ValidationInfo,
     model_validator,
 )
 
-from .llm_client import LLMClient, LLMError
+from .batch import ask_many, rules
+from .llm_client import FAST, LLMClient
+
+#: Threads per triage call.
+BATCH_SIZE = 15
 
 Intent = Literal[
     "technical_help",
@@ -123,12 +125,12 @@ conditions. These are not conflicts: results from different environments, setups
 or settings; someone failing to reproduce; one person's situation changing over \
 time. If you record no pair, the status is not disputed.
 
-Reply with only a JSON object with exactly these four keys:
+The result for a thread is a JSON object with exactly these four keys:
 {"intent": "...", "status": "...", "status_evidence": [0], "conflicts": []}
-Each item in conflicts has this shape:
-{"first": {"position": 1, "claim": "..."}, "second": {"position": 2, "claim": "..."}}"""
-
-_FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.S)
+Each entry in conflicts has this shape:
+{"first": {"position": 1, "claim": "..."}, "second": {"position": 2, "claim": "..."}}""" + rules(
+    "thread", "Comment positions belong to their own thread."
+)
 
 
 def build_prompt(prepared: dict) -> str:
@@ -140,40 +142,24 @@ def build_prompt(prepared: dict) -> str:
     return "Thread, comments oldest first:\n" + json.dumps(thread, indent=1, default=str)
 
 
-def triage_thread(prepared: dict, client: LLMClient) -> dict:
-    """``{"id", "intent", "status", "status_evidence", "conflicts", "failure"}``.
+def triage_threads(prepared: list[dict], client: LLMClient, size: int = BATCH_SIZE) -> list[dict]:
+    """One row per thread, in input order:
+    ``{"id", "intent", "status", "status_evidence", "conflicts", "failure", "calls"}``.
 
     ``failure`` is None on success. Otherwise the four model fields are None and
-    ``failure`` is ``{"kind", "error", "reply"}``.
+    ``failure`` is ``{"kind", "error", "reply"}``. ``calls`` lists the calls the
+    thread was part of.
     """
-    out = {"id": prepared["id"], **dict.fromkeys(Triage.model_fields), "failure": None}
-    try:
-        reply = client.fast(build_prompt(prepared), system=SYSTEM, max_tokens=1000)
-    except LLMError as exc:
-        out["failure"] = {"kind": "call_failed", "error": str(exc), "reply": None}
-        return out
-
-    # A Markdown fence around otherwise valid JSON is the one thing tolerated.
-    text = reply.strip()
-    fenced = _FENCE.match(text)
-    try:
-        result = Triage.model_validate_json(
-            fenced.group(1) if fenced else text,
-            context={"positions": {c["position"] for c in prepared["comments"]}},
-        )
-    except ValidationError as exc:
-        out["failure"] = {
-            "kind": "structurally_invalid",
-            "error": exc.errors(include_url=False, include_input=False, include_context=False),
-            "reply": reply,
-        }
-        return out
-
-    out.update(result.model_dump())
-    return out
-
-
-def triage_threads(prepared: list[dict], client: LLMClient, workers: int = 5) -> list[dict]:
-    """Triage a batch concurrently. Results are in input order."""
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        return list(pool.map(lambda p: triage_thread(p, client), prepared))
+    asked = ask_many(
+        client, stage="triage", tier=FAST, system=SYSTEM, model=Triage,
+        bodies=[build_prompt(p) for p in prepared],
+        contexts=[{"positions": {c["position"] for c in p["comments"]}} for p in prepared],
+        size=size, tokens_each=1000,
+    )
+    rows = []
+    for p, a in zip(prepared, asked):
+        row = {"id": p["id"], **dict.fromkeys(Triage.model_fields), "failure": a.failure, "calls": a.calls}
+        if a.parsed is not None:
+            row.update(a.parsed.model_dump())
+        rows.append(row)
+    return rows

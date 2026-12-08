@@ -8,6 +8,11 @@ evaluated.
 
 Set ``USE_MOCK=true`` (or leave ``ANTHROPIC_API_KEY`` unset) to run offline. The
 mock is deterministic and deliberately unintelligent — see ``MockBackend``.
+
+The batch budget is enforced here, not just reported: every attempt, retries
+included, is charged before it is made and refused if it would take spend past
+the limit. ``LLMClient.reserve`` sets budget aside for a sequence of calls that
+has to finish once started.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 FAST = "fast"
@@ -33,25 +39,78 @@ PRICE_PER_CALL = {
     SMART: 0.010,
 }
 
+#: Total a batch may spend. An attempt that would pass it is not made.
+BUDGET_USD = 0.15
+_EPS = 1e-9  # prices are float sums; don't refuse a call over rounding
+
 
 class LLMError(RuntimeError):
     """Raised when a call fails after retries."""
 
 
+class BudgetExceeded(LLMError):
+    """Raised instead of making an attempt the budget cannot cover."""
+
+
+@dataclass
+class Hold:
+    """Budget set aside for one sequence of calls. See ``CostTracker.hold``."""
+
+    remaining: float
+
+
 @dataclass
 class CostTracker:
-    """Counts calls per tier and converts them to the fictional spend."""
+    """Counts calls per tier, converts them to the fictional spend, and refuses
+    any attempt that would take spend past ``limit``.
+
+    ``held`` is budget promised to sequences already under way. An attempt
+    outside a hold can only use what is neither spent nor held.
+    """
 
     calls: dict[str, int] = field(default_factory=lambda: {FAST: 0, SMART: 0})
     failures: int = 0
-    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    limit: float | None = None
+    refused: int = 0
+    held: float = 0.0
+    _cond: threading.Condition = field(default_factory=threading.Condition, repr=False)
 
-    def record(self, tier: str) -> None:
-        with self._lock:
+    def charge(self, tier: str, hold: Hold | None = None) -> bool:
+        """Charge one attempt *before* it is made. False means: don't make it."""
+        price = PRICE_PER_CALL[tier]
+        with self._cond:
+            if hold is not None and hold.remaining + _EPS >= price:
+                hold.remaining -= price
+                self.held -= price
+            elif self.limit is not None and self.spend + self.held + price > self.limit + _EPS:
+                self.refused += 1
+                return False
             self.calls[tier] += 1
+            return True
+
+    def hold(self, amount: float) -> Hold | None:
+        """Set ``amount`` aside, or return None if the budget can't cover it.
+
+        If the shortfall is only budget other threads are holding, wait: they
+        release what they don't use. None means it would not fit even then.
+        """
+        with self._cond:
+            while self.limit is not None and self.spend + self.held + amount > self.limit + _EPS:
+                if self.held <= _EPS:
+                    self.refused += 1
+                    return None
+                self._cond.wait()
+            self.held += amount
+            return Hold(amount)
+
+    def release(self, hold: Hold) -> None:
+        with self._cond:
+            self.held -= hold.remaining
+            hold.remaining = 0.0
+            self._cond.notify_all()
 
     def record_failure(self) -> None:
-        with self._lock:
+        with self._cond:
             self.failures += 1
 
     @property
@@ -67,7 +126,9 @@ class CostTracker:
             "calls": dict(self.calls),
             "total_calls": self.total_calls,
             "spend_usd": round(self.spend, 4),
+            "limit_usd": self.limit,
             "failures": self.failures,
+            "refused_by_budget": self.refused,
         }
 
 
@@ -159,6 +220,7 @@ class LLMClient:
         use_mock: bool | None = None,
         max_retries: int = 3,
         cost: CostTracker | None = None,
+        budget: float | None = BUDGET_USD,
     ) -> None:
         api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
         if use_mock is None:
@@ -166,7 +228,7 @@ class LLMClient:
         self.mock = bool(use_mock or not api_key)
         self.backend = MockBackend() if self.mock else AnthropicBackend(api_key)
         self.max_retries = max_retries
-        self.cost = cost or CostTracker()
+        self.cost = cost or CostTracker(limit=budget)
 
     def complete(
         self,
@@ -175,12 +237,19 @@ class LLMClient:
         system: str = "",
         max_tokens: int = 1024,
         temperature: float = 0.0,
+        hold: Hold | None = None,
     ) -> str:
         if tier not in MODELS:
             raise ValueError(f"unknown tier {tier!r}; expected one of {sorted(MODELS)}")
         last: Exception | None = None
         for attempt in range(self.max_retries):
-            self.cost.record(tier)
+            # The budget check comes before every attempt, first try or retry.
+            if not self.cost.charge(tier, hold):
+                raise BudgetExceeded(
+                    f"{tier} attempt {attempt + 1} not made: ${self.cost.spend:.3f} spent and "
+                    f"${self.cost.held:.3f} held of ${self.cost.limit:.3f}"
+                    + (f"; the previous attempt failed: {last}" if last else "")
+                )
             try:
                 return self.backend.complete(
                     tier, system, prompt, max_tokens, temperature
@@ -192,6 +261,26 @@ class LLMClient:
                     break
                 time.sleep(2**attempt)
         raise LLMError(f"{tier} call failed after {self.max_retries} attempts: {last}")
+
+    @contextmanager
+    def reserve(self, calls: int, tier: str = FAST):
+        """Set aside enough for ``calls`` calls at ``tier`` with every retry.
+
+        Use it around a sequence that must finish once begun, so the last step
+        can't be refused after the first was paid for. Raises ``BudgetExceeded``
+        without spending anything if the budget can't cover the whole sequence.
+        """
+        amount = PRICE_PER_CALL[tier] * calls * self.max_retries
+        hold = self.cost.hold(amount)
+        if hold is None:
+            raise BudgetExceeded(
+                f"could not set aside ${amount:.3f} for {calls} {tier} call(s) with retries: "
+                f"${self.cost.spend:.3f} spent of ${self.cost.limit:.3f}"
+            )
+        try:
+            yield hold
+        finally:
+            self.cost.release(hold)
 
     def fast(self, prompt: str, **kw) -> str:
         return self.complete(prompt, tier=FAST, **kw)

@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Run viewer</title>
+<style>
+:root{--bg:#fff;--panel:#f6f7f9;--line:#dde1e6;--text:#1b1f24;--mute:#667080;--mark:#ffe58a;--sel:#e7efff}
+@media(prefers-color-scheme:dark){:root{--bg:#14171b;--panel:#1c2026;--line:#2e343d;--text:#e4e7eb;--mute:#939dab;--mark:#6b5600;--sel:#22314d}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column}
+header{padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+select,input,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px}
+button{cursor:pointer}button.on{background:var(--sel);border-color:#4a7dd8}
+.mute{color:var(--mute)}.warn{color:#c2410c}
+main{flex:1;display:flex;min-height:0}
+#list{width:38%;min-width:260px;overflow:auto;border-right:1px solid var(--line)}
+#detail{flex:1;overflow:auto;padding:16px 20px}
+.item{padding:8px 14px;border-bottom:1px solid var(--line);cursor:pointer}.item.on{background:var(--sel)}
+.tag{display:inline-block;border-radius:4px;padding:0 6px;font-size:12px;border:1px solid var(--line);margin-right:4px}
+.answer{border-color:#2f9e5b;color:#2f9e5b}.abstain{border-color:#8a94a3;color:var(--mute)}.escalate_human{border-color:#a35fd0;color:#a35fd0}
+.escalate_contested{border-color:#d9822b;color:#d9822b}.close_resolved{border-color:#3b82c4;color:#3b82c4}
+h2{margin:0 0 6px;font-size:18px}h3{margin:20px 0 6px;font-size:13px;text-transform:uppercase;color:var(--mute)}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+mark{background:var(--mark);color:inherit}table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:3px 8px;text-align:left;vertical-align:top}
+[hidden]{display:none!important}#overview{flex:1;overflow:auto;padding:4px 20px 24px}
+.stats{display:flex;flex-wrap:wrap;gap:8px}.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 14px;min-width:140px}.stat b{display:block;font-size:20px}
+tr[data-action],.card{cursor:pointer}.card{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin-bottom:8px;max-width:900px}
+select{max-width:100%}label{max-width:100%}
+@media(max-width:700px){main{flex-direction:column}#list{width:100%;height:40%;border-right:0;border-bottom:1px solid var(--line)}}
+</style></head><body>
+<header>
+  <div class="row"><button id="tabOverview" class="on">Overview</button><button id="tabThreads">Threads</button><label>Run <select id="run"></select></label><label>Compare with <select id="cmp"></select></label>
+    <input id="q" placeholder="Search id, title, reason, text"><label><input type="checkbox" id="only"> only differences / gold misses</label></div>
+  <div id="filters"><div class="row" id="actions"></div>
+  <div class="row" id="codes" style="margin-top:8px"></div></div>
+  <div class="mute" id="summary"></div>
+</header>
+<div id="overview"></div>
+<main><div id="list"></div><div id="detail"></div></main>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const tag=a=>`<span class="tag ${esc(a)}">${esc(a)}</span>`;
+const count=(xs,f)=>xs.reduce((m,x)=>{const k=f(x);if(k)m[k]=(m[k]||0)+1;return m},{});
+let D, state={action:null,code:null,id:null};
+const run=()=>D.runs[$('run').value];
+const other=()=>$('cmp').value===''?null:new Map(D.runs[$('cmp').value].records.map(r=>[r.thread_id,r]));
+const gold=id=>D.threads[id]?.gold_action;
+
+function resultsMatch(){
+  const mine=new Map(run().records.map(r=>[r.thread_id,r]));
+  return Object.entries(D.results).filter(([,rows])=>rows.length===mine.size&&rows.every(x=>{
+    const r=mine.get(x.id);return r&&r.action===x.action&&(!('answer' in r)||(r.answer===x.answer&&r.summary===x.summary))})).map(([n])=>n);
+}
+function rows(){
+  const q=$('q').value.toLowerCase(), o=other();
+  return run().records.filter(r=>{
+    if(state.action&&r.action!==state.action)return false;
+    if(state.code&&r.abstain_code!==state.code)return false;
+    if($('only').checked){const diff=o&&o.get(r.thread_id)&&o.get(r.thread_id).action!==r.action,miss=gold(r.thread_id)&&gold(r.thread_id)!==r.action;if(!(o?diff:miss))return false}
+    return !q||(JSON.stringify(r)+JSON.stringify(D.threads[r.thread_id]||'')).toLowerCase().includes(q);
+  });
+}
+function chips(el,label,counts,key){
+  $(el).innerHTML=Object.keys(counts).length?`<span class="mute">${label}</span>`+Object.entries(counts).sort((a,b)=>b[1]-a[1])
+    .map(([k,n])=>`<button class="${state[key]===k?'on':''}" data-k="${esc(k)}">${esc(k)} <b>${n}</b></button>`).join(''):'';
+  $(el).querySelectorAll('button').forEach(b=>b.onclick=()=>{state[key]=state[key]===b.dataset.k?null:b.dataset.k;render()});
+}
+// Older logs record call counts per thread, all on the fast tier. Batched logs
+// also list each call a thread shared (id, tier, size): count each id once.
+const PRICES={fast:0.001,smart:0.01};
+function tally(R){
+  if(!R.some(r=>r.batches)){
+    const tri=R.reduce((s,r)=>s+(r.calls?r.calls.triage:0),0), chk=R.reduce((s,r)=>s+(r.calls?r.calls.check:0),0);
+    return {tri,chk,spend:(tri+chk)*PRICE,note:`logged calls × $${PRICE} (fast tier)`};
+  }
+  const seen={triage:new Map(),check:new Map()};
+  for(const r of R)for(const k of ['triage','check'])for(const b of r.batches?.[k]||[])seen[k].set(b.id,b.tier);
+  const cost=m=>[...m.values()].reduce((s,t)=>s+(PRICES[t]||0),0);
+  return {tri:seen.triage.size,chk:seen.check.size,spend:cost(seen.triage)+cost(seen.check),note:'each shared call counted once at its tier price ($0.001 fast, $0.01 smart)'};
+}
+const PRICE=0.001, BUDGET=0.15, ACTIONS=['answer','escalate_human','escalate_contested','close_resolved','abstain'];
+const FAILED=['budget_exhausted','call_failed','structurally_invalid','check_crashed'];
+const failure=r=>r.triage_failure?.kind||r.check_failure?.kind||(FAILED.includes(r.abstain_code)?r.abstain_code:null)||(r.classification_error?'classification_error':null);
+const stat=(label,value,note='')=>`<div class="stat"><span class="mute">${label}</span><b>${value}</b><span class="mute">${note}</span></div>`;
+const title=id=>esc(D.threads[id]?.title);
+function overview(){
+  const R=run().records, ids=new Set(R.map(r=>r.thread_id));
+  const set=D.threads[R[0].thread_id]?.set, expected=Object.values(D.threads).filter(t=>t.set===set).map(t=>t.id);
+  const missing=expected.filter(id=>!ids.has(id));
+  const failed=R.filter(failure);
+  const invalid=R.filter(r=>!ACTIONS.includes(r.action)||(r.action==='answer'&&'answer' in r&&!r.answer?.trim())||(r.action==='escalate_contested'&&'summary' in r&&!r.summary?.trim()));
+  const stub=R.every(r=>r.note==='stub');
+  const status=missing.length?'Incomplete':invalid.length?'Contract problems':failed.length?'Complete with failures':stub?'Stub run':'Complete';
+  const priced=R.every(r=>r.calls), {tri,chk,spend,note}=priced?tally(R):{tri:0,chk:0,spend:0,note:''};
+  const n=count(R,r=>r.action), queue=R.filter(r=>r.action.startsWith('escalate_'));
+  $('overview').innerHTML=`<h3>Batch status</h3><div class="stats">
+    ${stat('Status',`<span class="${status==='Complete'?'':'warn'}">${status}</span>`,esc(set||'unknown')+' set')}
+    ${stat('Threads processed',`${R.length} / ${expected.length||'?'}`,missing.length?'missing '+esc(missing.join(', ')):'none missing')}
+    ${stat('Failed threads',failed.length,esc(Object.entries(count(failed,failure)).map(([k,v])=>`${k} ${v}`).join(', ')))}
+    ${stat('Contract problems',invalid.length,esc(invalid.map(r=>r.thread_id).join(', ')))}
+    ${stat('Last log write',R.at(-1).ts?esc(new Date(R.at(-1).ts*1000).toLocaleString()):'?')}</div>
+  <h3>Actions taken</h3><table><tr><th>action</th><th>threads</th><th>share</th></tr>${ACTIONS.map(a=>`<tr data-action="${a}"><td>${tag(a)}</td><td>${n[a]||0}</td><td>${Math.round(100*(n[a]||0)/R.length)}%</td></tr>`).join('')}</table>
+  <h3>Escalation queue (${queue.length})</h3>${queue.sort((a,b)=>a.action.localeCompare(b.action)).map(r=>`<div class="card" data-id="${esc(r.thread_id)}"><b>${esc(r.thread_id)}</b> ${tag(r.action)} ${title(r.thread_id)}<div class="mute">${esc(r.check_reason||'reason not recorded')}</div>${r.summary?`<details><summary class="mute">Engineer summary</summary><div class="box">${esc(r.summary)}</div></details>`:''}</div>`).join('')||'<div class="mute">Nothing escalated in this run.</div>'}
+  <h3>Cost</h3>${priced?`<div class="stats">
+    ${stat('Estimated spend','$'+spend.toFixed(3),`of $${BUDGET.toFixed(2)} budget${spend>BUDGET?' · <span class="warn">OVER</span>':''}`)}
+    ${stat('Model calls',tri+chk,`triage ${tri} · check ${chk}`)}
+    ${stat('Per thread','$'+(spend/R.length).toFixed(4))}</div>
+    <p class="mute">Estimate: ${note}. Retries are not in the logs, so actual spend may be higher.</p>`:'<div class="mute">This log does not record model calls.</div>'}`;
+  $('overview').querySelectorAll('[data-action]').forEach(e=>e.onclick=()=>{state.action=e.dataset.action;state.code=null;show('threads')});
+  $('overview').querySelectorAll('[data-id]').forEach(e=>e.onclick=ev=>{if(ev.target.closest('details'))return;state={action:null,code:null,id:e.dataset.id};$('q').value='';$('only').checked=false;show('threads')});
+}
+let view='overview';
+function show(v){view=v;render();if(v==='threads')$('list').querySelector('.on')?.scrollIntoView({block:'nearest'})}
+function render(){
+  const ov=view==='overview';
+  $('overview').hidden=!ov;document.querySelector('main').hidden=$('filters').hidden=$('summary').hidden=ov;
+  for(const id of ['q','cmp','only'])$(id).closest(id==='q'?'input':'label').hidden=ov;
+  $('tabOverview').classList.toggle('on',ov);$('tabThreads').classList.toggle('on',!ov);
+  overview();
+  const R=run().records, o=other(), shown=rows();
+  chips('actions','Actions',count(R,r=>r.action),'action');
+  chips('codes','Abstain reasons',count(R,r=>r.abstain_code),'code');
+  const t=tally(R), calls=t.tri+t.chk;
+  const g=R.filter(r=>gold(r.thread_id)), hit=g.filter(r=>gold(r.thread_id)===r.action).length, abst=g.filter(r=>r.action==='abstain'&&gold(r.thread_id)!=='abstain').length;
+  const m=resultsMatch(), configs=[...new Set(R.map(r=>r.config_id).filter(Boolean))];
+  $('summary').innerHTML=[`${shown.length} of ${R.length} threads shown`,
+    R.some(r=>r.calls)?`${calls} model calls`:'',
+    configs.length?`config ${esc(configs.join(', '))}`:'',
+    g.length?`gold action agreement ${hit}/${g.length} (${abst} abstained instead, ${g.length-hit-abst} wrong action; content not checked)`:'no gold labels',
+    o?`${R.filter(r=>o.get(r.thread_id)&&o.get(r.thread_id).action!==r.action).length} actions differ from comparison`:'',
+    m.length?`outputs match ${esc(m.join(', '))}`:'<span class="warn">no results file matches this run</span>'].filter(Boolean).join(' · ');
+  if(!shown.some(r=>r.thread_id===state.id))state.id=shown[0]?.thread_id;
+  $('list').innerHTML=shown.map(r=>{const p=o?.get(r.thread_id),gd=gold(r.thread_id);return `<div class="item ${r.thread_id===state.id?'on':''}" data-id="${esc(r.thread_id)}">
+    <b>${esc(r.thread_id)}</b> ${tag(r.action)}${p&&p.action!==r.action?`<span class="warn">was ${esc(p.action)}</span> `:''}${gd&&gd!==r.action?`<span class="warn">gold ${esc(gd)}</span>`:''}
+    <div>${esc(D.threads[r.thread_id]?.title)}</div><div class="mute">${esc(r.abstain_code||r.route||r.note||'')}</div></div>`}).join('')||'<div class="item mute">Nothing matches.</div>';
+  $('list').querySelectorAll('[data-id]').forEach(e=>e.onclick=()=>{state.id=e.dataset.id;const top=$('list').scrollTop;render();$('list').scrollTop=top});
+  detail(R.find(r=>r.thread_id===state.id), o?.get(state.id));
+}
+function highlight(body,quotes){
+  const spans=[];
+  for(const q of quotes){const i=body.indexOf(q);if(q&&i>=0)spans.push([i,i+q.length])}
+  spans.sort((a,b)=>a[0]-b[0]);
+  let out='',at=0;
+  for(const [s,e] of spans){if(e<=at)continue;const from=Math.max(s,at);out+=esc(body.slice(at,from))+'<mark>'+esc(body.slice(from,e))+'</mark>';at=e}
+  return out+esc(body.slice(at));
+}
+const json=v=>`<div class="box">${esc(JSON.stringify(v,null,2))}</div>`;
+const section=(title,html)=>html?`<h3>${title}</h3>${html}`:'';
+function detail(r,p){
+  if(!r){$('detail').innerHTML='';return}
+  const t=D.threads[r.thread_id]||{comments:[]}, ev=r.evidence||[], f=r.findings||{};
+  const cited=new Set(ev.map(e=>e.passage).filter(x=>x!=null));
+  const steps=[['intent',r.intent],['status',r.status],['route',r.route],['route reason',r.route_reason],['check passed',r.check_passed],['abstain code',r.abstain_code],['check reason',r.check_reason],
+    ['calls',r.batches?[...r.batches.triage,...r.batches.check].map(b=>`${b.id} (${b.tier}, ${b.size} threads)`).join(', '):r.calls&&`triage ${r.calls.triage}, check ${r.calls.check}`],['data issues',r.data_issues?.length&&JSON.stringify(r.data_issues)],['triage failure',r.triage_failure&&JSON.stringify(r.triage_failure)],
+    ['check failure',r.check_failure&&JSON.stringify(r.check_failure)],['classification',r.classification&&JSON.stringify(r.classification)],['note',r.note]].filter(([,v])=>v!==undefined&&v!==null&&v!==''&&v!==0);
+  const {retrieved,...rest}=f;
+  $('detail').innerHTML=`<h2>${esc(r.thread_id)} · ${esc(t.title)}</h2>${tag(r.action)} ${t.gold_action?'gold '+tag(t.gold_action):''}
+  ${p?`<span class="mute">comparison:</span> ${tag(p.action)} <span class="mute">${esc(p.abstain_code||'')}</span>`:''}
+  ${section('Answer',r.answer&&`<div class="box">${esc(r.answer)}</div>`)}
+  ${section('Summary for engineer',r.summary&&`<div class="box">${esc(r.summary)}</div>`)}
+  ${section('Decision trail',`<table>${steps.map(([k,v])=>`<tr><th>${k}</th><td>${esc(v)}</td></tr>`).join('')}</table>`)}
+  ${section('Thread (quoted evidence highlighted)',(t.comments||[]).map((c,i)=>`<div class="box"><span class="mute">#${i} ${esc(c.author)} · ${esc(c.ts)}</span>\n${highlight(String(c.body??''),ev.filter(e=>e.position===i).map(e=>e.quote))}</div>`).join(''))}
+  ${section('Evidence quotes',ev.map(e=>`<div class="box"><span class="mute">${e.citation?`claim ${esc(e.claim)} · ${esc(e.citation)}`:`comment #${esc(e.position)} · ${esc(e.author)}`}</span>\n${esc(e.quote)}</div>`).join(''))}
+  ${section('Retrieved passages',retrieved&&`<table><tr><th>#</th><th>score</th><th>doc</th><th>quoted</th></tr>${retrieved.map(x=>`<tr><td>${esc(x.passage)}</td><td>${esc(x.score)}</td><td>${esc(x.citation)}</td><td>${cited.has(x.passage)?'yes':''}</td></tr>`).join('')}</table>`)}
+  ${section('Conflicting claims (from triage)',r.conflicting_claims?.length&&json(r.conflicting_claims))}
+  ${section('Other findings',Object.keys(rest).length&&json(rest))}
+  <details><summary class="mute">Raw log record</summary>${json(r)}</details>`;
+  $('detail').scrollTop=0;
+}
+fetch('/data').then(r=>r.json()).then(d=>{
+  D=d;
+  if(!D.runs.length){$('summary').textContent='No log files found.';return}
+  const opts=D.runs.map((r,i)=>`<option value="${i}">${esc(r.name)} (${r.records.length})</option>`).join('');
+  $('run').innerHTML=opts;$('cmp').innerHTML='<option value="">none</option>'+opts;
+  // start on the newest run whose outputs are results.jsonl
+  for(let i=0;i<D.runs.length;i++){$('run').value=i;if(resultsMatch().includes('results.jsonl'))break;$('run').value=0}
+  $('run').onchange=()=>{state={action:null,code:null,id:null};render()};
+  $('tabOverview').onclick=()=>show('overview');$('tabThreads').onclick=()=>show('threads');
+  $('cmp').onchange=$('only').onchange=$('q').oninput=render;
+  render();
+});
+</script></body></html>

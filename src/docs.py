@@ -35,6 +35,8 @@ class Chunk:
     path: str
     heading: str
     text: str
+    #: 1-based line of the file on which ``text`` starts. Not used by search.
+    line: int = 0
 
     @property
     def citation(self) -> str:
@@ -52,19 +54,26 @@ def load_docs(docs_dir: pathlib.Path) -> list[Chunk]:
         rel = str(path.relative_to(docs_dir))
         heading = ""
         buf: list[str] = []
+        buf_line = 1  # line number of buf[0]
 
         def flush() -> None:
-            body = "\n".join(buf).strip()
+            joined = "\n".join(buf)
+            body = joined.strip()
             if not body:
                 return
+            lead = len(joined) - len(joined.lstrip())
+            first = buf_line + joined[:lead].count("\n")
             for i in range(0, len(body), MAX_CHUNK_CHARS):
-                chunks.append(Chunk(rel, heading, body[i : i + MAX_CHUNK_CHARS]))
+                chunks.append(
+                    Chunk(rel, heading, body[i : i + MAX_CHUNK_CHARS], first + body[:i].count("\n"))
+                )
 
-        for line in path.read_text(encoding="utf-8").split("\n"):
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
             if line.startswith("## "):
                 flush()
                 heading = line[3:].strip()
                 buf = [line]
+                buf_line = number
             else:
                 buf.append(line)
         flush()
