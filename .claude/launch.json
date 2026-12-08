@@ -1,0 +1,1 @@
+{"version":"0.0.1","configurations":[{"name":"run-viewer","runtimeExecutable":"python3","runtimeArgs":["tools/viewer/serve.py","--port","8765"],"port":8765}]}

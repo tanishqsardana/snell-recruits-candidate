@@ -1,0 +1,26 @@
+45 threads, 355 doc chunks, anthropic: fast=claude-haiku-4-5-20251001 smart=claude-sonnet-5
+Actions                         
+┏━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━┓
+┃ action             ┃ threads ┃
+┡━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━┩
+│ answer             │       9 │
+│ escalate_human     │       4 │
+│ escalate_contested │       4 │
+│ close_resolved     │       2 │
+│ abstain            │      26 │
+│ total              │      45 │
+└────────────────────┴─────────┘
+Cost - fictional flat per-call pricing,   
+budget $0.15                              
+┏━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ tier  ┃ calls ┃                  spend ┃
+┡━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━┩
+│ fast  │   116 │                $0.1160 │
+│ smart │     0 │                $0.0000 │
+│ spend │   116 │ $0.1160  within budget │
+└───────┴───────┴────────────────────────┘
+Wall clock  89.0s   (target 600s - within target)
+Backend     anthropic: fast=claude-haiku-4-5-20251001 smart=claude-sonnet-5
+Logs        evals/20261207-tightened/logs-batch/run-20261207T220647.jsonl
+
+Wrote 45 results to evals/20261207-tightened/batch_results.jsonl

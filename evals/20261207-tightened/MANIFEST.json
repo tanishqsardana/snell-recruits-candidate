@@ -1,0 +1,22 @@
+{
+ "created": "2026-12-07T22:06:14-0500",
+ "git_head": "388aca8d0c02a4fc2a9caff9ca7c18a9a6612946",
+ "working_tree": "uncommitted changes on top of git_head; src_sha256 pins the exact files",
+ "src_sha256": {
+  "src/__init__.py": "e3b0c44298fc1c14",
+  "src/answer.py": "cffd129ad79c0de0",
+  "src/check.py": "8fc5ed9c84087b02",
+  "src/docs.py": "dda23e817524605e",
+  "src/llm_client.py": "b733e104c277c43f",
+  "src/pipeline.py": "5d22eb123e50146d",
+  "src/prepare.py": "93aaa22ac8f60c92",
+  "src/route.py": "c01fe0de7a61cccd",
+  "src/run.py": "bc59ea0abc721b06",
+  "src/triage.py": "df3e4716f09461b9"
+ },
+ "commands": [
+  "python3 -m src.run --input data/dev_threads.json --output evals/20261207-tightened/dev_results.jsonl --logs evals/20261207-tightened/logs-dev",
+  "python3 -m src.run --input data/batch_threads.json --output evals/20261207-tightened/batch_results.jsonl --logs evals/20261207-tightened/logs-batch"
+ ],
+ "note": "One pass per file, no reruns. config_id in every log record fingerprints prompts, models, prices, budget, retries and thresholds."
+}

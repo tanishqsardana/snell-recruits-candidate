@@ -1,0 +1,24 @@
+{
+ "created": "2026-12-07T23:54:00-0500",
+ "git_head": "388aca8d0c02a4fc2a9caff9ca7c18a9a6612946",
+ "working_tree": "uncommitted changes on top of git_head; src_sha256 pins the exact files, and src-as-run/ is a copy of them",
+ "src_sha256": {
+  "src/__init__.py": "e3b0c44298fc1c14",
+  "src/answer.py": "e7974c78544d54df",
+  "src/batch.py": "8536219d23681c63",
+  "src/check.py": "f0c2afada69ad5ab",
+  "src/docs.py": "dda23e817524605e",
+  "src/llm_client.py": "b733e104c277c43f",
+  "src/pipeline.py": "f5f0da0b8558523f",
+  "src/prepare.py": "93aaa22ac8f60c92",
+  "src/route.py": "c01fe0de7a61cccd",
+  "src/run.py": "bc59ea0abc721b06",
+  "src/triage.py": "b472a6bf1530c76e"
+ },
+ "commands": [
+  "python3 -m src.run --input data/batch_threads.json --output evals/20261207-smart-audit/batch_results.jsonl --logs evals/20261207-smart-audit/logs-batch"
+ ],
+ "change": "As 20261207-batched-triage-checks (triage and comment checks share fast calls, drafts are one fast call per thread with the one-thread draft prompt), except the audit: smart tier, 6 threads per call, with the batch audit prompt of 20261207-batched.",
+ "smoke": "No prompt text is new; the audit prompt had not run on the smart tier before. Wiring tested offline with a scripted model and once live on six made-up threads (not dev or batch).",
+ "note": "Batch file only, one pass, no reruns. Dev was not run, on the user's instruction."
+}

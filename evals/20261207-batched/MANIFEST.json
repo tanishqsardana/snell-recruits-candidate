@@ -1,0 +1,25 @@
+{
+ "created": "2026-12-07T23:26:59-0500",
+ "git_head": "388aca8d0c02a4fc2a9caff9ca7c18a9a6612946",
+ "working_tree": "uncommitted changes on top of git_head; src_sha256 pins the exact files",
+ "src_sha256": {
+  "src/__init__.py": "e3b0c44298fc1c14",
+  "src/answer.py": "e0106afd1323793a",
+  "src/batch.py": "8536219d23681c63",
+  "src/check.py": "24880cdcf2f7aa89",
+  "src/docs.py": "dda23e817524605e",
+  "src/llm_client.py": "b733e104c277c43f",
+  "src/pipeline.py": "8b87c210f2b8ecb5",
+  "src/prepare.py": "93aaa22ac8f60c92",
+  "src/route.py": "c01fe0de7a61cccd",
+  "src/run.py": "bc59ea0abc721b06",
+  "src/triage.py": "b472a6bf1530c76e"
+ },
+ "commands": [
+  "python3 -m src.run --input data/dev_threads.json --output evals/20261207-batched/dev_results.jsonl --logs evals/20261207-batched/logs-dev",
+  "python3 -m src.run --input data/batch_threads.json --output evals/20261207-batched/batch_results.jsonl --logs evals/20261207-batched/logs-batch"
+ ],
+ "change": "Every model step shares calls between threads (src/batch.py): triage 15 per fast call, comment checks 10 per fast call by check type, drafts 5 per smart call, audits 6 per fast call. System prompts gained the batch rules and 'the result for a thread is' wording; otherwise as in 20261207-tightened.",
+ "smoke": "Before freezing: offline scripted tests and one live run on six made-up threads (not dev or batch).",
+ "note": "One pass per file, no reruns. config_id in every log record fingerprints prompts, models, prices, budget, retries, thresholds and batch sizes."
+}
