@@ -1,7 +1,7 @@
 """Loading and searching the docs snapshot.
 
-Scaffolding, not a design statement. Chunking a markdown tree and doing keyword
-overlap is an evening you shouldn't have to spend, so it's here. Swap any of it
+Scaffolding, not a design statement. Chunking a markdown tree and doing TF-IDF
+search is an evening you shouldn't have to spend, so it's here. Swap any of it
 out the moment you have a better idea — embeddings, BM25, a different chunk
 boundary, whatever the design calls for.
 """
@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import pathlib
 import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -70,24 +71,59 @@ def load_docs(docs_dir: pathlib.Path) -> list[Chunk]:
     return chunks
 
 
-def keyword_search(query: str, chunks: Iterable[Chunk], k: int = 3) -> list[Chunk]:
-    """Keyword overlap, length-normalised. About as simple as search gets.
+def _terms(text: str) -> list[str]:
+    """Unigrams plus adjacent-token bigrams, so `stream_mode updates` can match as a phrase."""
+    toks = tokenize(text)
+    return toks + [f"{x} {y}" for x, y in zip(toks, toks[1:])]
 
-    Good enough to get a first answer out; not good enough to be the last word
-    on retrieval. Worth measuring before you trust it.
+
+def _weights(terms: list[str], idf: dict[str, float]) -> dict[str, float]:
+    """Sublinear tf * idf, L2-normalised. Terms the index has never seen are dropped."""
+    w = {t: (1 + math.log(n)) * idf[t] for t, n in Counter(terms).items() if t in idf}
+    norm = math.sqrt(sum(v * v for v in w.values()))
+    return {t: v / norm for t, v in w.items()} if norm else {}
+
+
+class TfidfIndex:
+    """TF-IDF over a fixed list of chunks. Build once, search many times."""
+
+    def __init__(self, chunks: Iterable[Chunk]) -> None:
+        self.chunks = list(chunks)
+        per_chunk = [_terms(c.text) for c in self.chunks]
+        n = len(per_chunk)
+        df = Counter(t for terms in per_chunk for t in set(terms))
+        # Smoothed idf: rare terms count for more, and no term gets a zero weight.
+        self.idf = {t: math.log((1 + n) / (1 + d)) + 1 for t, d in df.items()}
+        self.postings: dict[str, list[tuple[int, float]]] = defaultdict(list)
+        for i, terms in enumerate(per_chunk):
+            for t, w in _weights(terms, self.idf).items():
+                self.postings[t].append((i, w))
+
+    def search(self, query: str, k: int = 3) -> list[tuple[float, Chunk]]:
+        """Top-k `(score, chunk)` by cosine similarity, best first. Scores are in [0, 1]."""
+        scores: dict[int, float] = defaultdict(float)
+        for t, qw in _weights(_terms(query), self.idf).items():
+            for i, dw in self.postings.get(t, ()):
+                scores[i] += qw * dw
+        ranked = sorted(scores.items(), key=lambda s: (-s[1], s[0]))
+        return [(score, self.chunks[i]) for i, score in ranked[:k]]
+
+
+_index_cache: tuple[object, TfidfIndex] | None = None
+
+
+def tfidf_search(query: str, chunks: list[Chunk], k: int = 3) -> list[tuple[float, Chunk]]:
+    """TF-IDF cosine search returning `(score, chunk)` pairs, best first.
+
+    The score is comparable across queries (0 = no shared terms, 1 = identical),
+    so it can be logged or thresholded. It measures shared vocabulary, not whether
+    the chunk answers the question. The index is built on first use and reused
+    while the same `chunks` list is passed in.
     """
-    wanted = set(tokenize(query))
-    scored: list[tuple[float, int, Chunk]] = []
-    for i, chunk in enumerate(chunks):
-        tokens = tokenize(chunk.text)
-        if not tokens:
-            continue
-        hits = sum(1 for t in tokens if t in wanted)
-        if not hits:
-            continue
-        scored.append((hits / math.log(len(tokens) + 10), i, chunk))
-    scored.sort(key=lambda s: (-s[0], s[1]))
-    return [chunk for _, _, chunk in scored[:k]]
+    global _index_cache
+    if _index_cache is None or _index_cache[0] is not chunks:
+        _index_cache = (chunks, TfidfIndex(chunks))
+    return _index_cache[1].search(query, k)
 
 
 def thread_text(thread: dict) -> str:

@@ -21,6 +21,9 @@ from collections.abc import Callable
 
 from .docs import Chunk
 from .llm_client import LLMClient
+from .prepare import prepare_threads
+from .route import route_thread
+from .triage import triage_threads
 
 #: The five actions. Exactly one per thread.
 ACTIONS = (
@@ -60,17 +63,36 @@ def run_batch(
         client: two tiers, ``client.fast(prompt)`` and ``client.smart(prompt)``.
             Every call is charged, so the interesting question is which threads
             deserve which tier — and which deserve no call at all.
-        docs: the snapshot, pre-chunked. ``src/docs.py`` has a keyword search
-            over it if you want a starting point.
+        docs: the snapshot, pre-chunked. ``src/docs.py`` has a TF-IDF search
+            over it (``tfidf_search``, returns scores) if you want a starting point.
         log: call it with a dict, once per thread, to append a record to
             ``logs/``. The schema is yours to design — see the README.
 
     Returns:
         A list of ``decision`` dicts, one per thread.
     """
+    # Stages 1-3: prepare, classify intent and status, select the next evidence
+    # check. None picks an action yet, so every thread still abstains.
+    prepared = prepare_threads(threads)
+    triaged = triage_threads(prepared, client)
+
     results = []
-    for thread in threads:
-        # Replace this. Everything above is the contract; this is the placeholder.
+    for thread, prep, triage in zip(threads, prepared, triaged):
         results.append(decision(thread["id"], "abstain"))
-        log({"thread_id": thread["id"], "action": "abstain", "note": "stub"})
+        routed = route_thread(prep, triage)
+        log({
+            "thread_id": thread["id"],
+            "action": "abstain",
+            "comment_count": prep["comment_count"],
+            "data_issues": prep["issues"],
+            "intent": triage["intent"],
+            "status": triage["status"],
+            "triage_failure": triage["failure"],
+            "route": routed["route"],
+            "route_reason": routed["reason"],
+            "supporting_comments": routed["supporting_comments"],
+            "conflicting_claims": routed["conflicting_claims"],
+            # Citations are only structurally validated; nothing has judged them.
+            "citation_support": "not_verified",
+        })
     return results
